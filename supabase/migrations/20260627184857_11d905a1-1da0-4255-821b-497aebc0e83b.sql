@@ -1,0 +1,4 @@
+REVOKE ALL ON FUNCTION public.admin_update_shipment(uuid, text, text, boolean, double precision, double precision, timestamptz, boolean, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.admin_update_shipment(uuid, text, text, boolean, double precision, double precision, timestamptz, boolean, text) FROM anon;
+GRANT EXECUTE ON FUNCTION public.admin_update_shipment(uuid, text, text, boolean, double precision, double precision, timestamptz, boolean, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_update_shipment(uuid, text, text, boolean, double precision, double precision, timestamptz, boolean, text) TO service_role;
