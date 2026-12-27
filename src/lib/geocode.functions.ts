@@ -29,7 +29,7 @@ async function nominatimGeocode(query: string): Promise<GeocodeHit[]> {
  * Runs from the server so results don't depend on the phone or carrier network.
  */
 export const geocodeAddress = createServerFn({ method: "POST" })
-  .inputValidator((data: { query: string }) => ({ query: String(data?.query ?? "") }))
+  .validator((data: { query: string }) => ({ query: String(data?.query ?? "") }))
   .handler(async ({ data }): Promise<GeocodeResponse> => {
     const query = data.query.trim();
     if (!query) return { results: [], provider: "none" };

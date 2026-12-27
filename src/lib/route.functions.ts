@@ -22,7 +22,7 @@ interface RouteInput {
  * returns mode "flight" with no points so the client draws a geodesic arc.
  */
 export const getShipmentRoute = createServerFn({ method: "POST" })
-  .inputValidator((data: RouteInput) => {
+  .validator((data: RouteInput) => {
     const nums = [data?.fromLat, data?.fromLng, data?.toLat, data?.toLng];
     if (!nums.every((n) => typeof n === "number" && Number.isFinite(n))) {
       throw new Error("Invalid coordinates");
