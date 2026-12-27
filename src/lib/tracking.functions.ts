@@ -63,7 +63,9 @@ function normalize(shipment: Row) {
 }
 
 export const getPublicShipment = createServerFn({ method: "GET" })
-  .inputValidator(z.object({ tracking: z.string().min(1).max(64) }))
+  // TanStack Start 1.169 removed the deprecated inputValidator() method.
+  // validator() is the supported replacement and accepts the same Zod schema.
+  .validator(z.object({ tracking: z.string().min(1).max(64) }))
   .handler(async ({ data }) => {
     const tracking = data.tracking.trim().toUpperCase();
 
