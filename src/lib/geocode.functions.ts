@@ -52,12 +52,12 @@ async function nominatimGeocode(query: string): Promise<GeocodeHit[]> {
  * longer depend on the phone, carrier IP, or browser CORS behaviour.
  */
 export const geocodeAddress = createServerFn({ method: "POST" })
-  .validator((data: { query: string }) => ({ query: String(data?.query ?? "") }))
+  .inputValidator((data: { query: string }) => ({ query: String(data?.query ?? "") }))
   .handler(async ({ data }): Promise<GeocodeResponse> => {
     const query = data.query.trim();
     if (!query) return { results: [], provider: "none" };
 
-    const key = process.env.GOOGLE_MAPS_API_KEY;
+    const key = process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY;
     let lastError: string | undefined;
 
     if (key) {

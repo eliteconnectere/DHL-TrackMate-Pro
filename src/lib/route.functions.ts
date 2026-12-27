@@ -22,7 +22,7 @@ interface RouteInput {
  * returns mode "flight" with no points so the client draws a geodesic arc.
  */
 export const getShipmentRoute = createServerFn({ method: "POST" })
-  .validator((data: RouteInput) => {
+  .inputValidator((data: RouteInput) => {
     const nums = [data?.fromLat, data?.fromLng, data?.toLat, data?.toLng];
     if (!nums.every((n) => typeof n === "number" && Number.isFinite(n))) {
       throw new Error("Invalid coordinates");
@@ -37,20 +37,18 @@ export const getShipmentRoute = createServerFn({ method: "POST" })
     };
   })
   .handler(async ({ data }): Promise<ShipmentRoutePath> => {
-    const lovableKey = process.env.LOVABLE_API_KEY;
-    const mapsKey = process.env.GOOGLE_MAPS_API_KEY;
-    if (!lovableKey || !mapsKey) {
+    const mapsKey = process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY;
+    if (!mapsKey) {
       return { mode: "flight", points: [], reason: "maps-credentials-missing" };
     }
 
     try {
       const res = await fetch(
-        "https://connector-gateway.lovable.dev/google_maps/routes/directions/v2:computeRoutes",
+        "https://routes.googleapis.com/directions/v2:computeRoutes",
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${lovableKey}`,
-            "X-Connection-Api-Key": mapsKey,
+            "X-Goog-Api-Key": mapsKey,
             "Content-Type": "application/json",
             "X-Goog-FieldMask":
               "routes.polyline.encodedPolyline,routes.distanceMeters,routes.travelAdvisory",

@@ -56,8 +56,9 @@ function loadGoogleMaps(): Promise<any> {
   if (mapsPromise) return mapsPromise;
 
   mapsPromise = new Promise((resolve, reject) => {
-    const key = import.meta.env.VITE_LOVABLE_CONNECTOR_GOOGLE_MAPS_BROWSER_KEY as string | undefined;
-    const channel = import.meta.env.VITE_LOVABLE_CONNECTOR_GOOGLE_MAPS_TRACKING_ID as string | undefined;
+    // Your own Google Maps browser key (set VITE_GOOGLE_MAPS_API_KEY in your host).
+    const key = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
+    const channel = import.meta.env.VITE_GOOGLE_MAPS_CHANNEL as string | undefined;
     if (!key) {
       reject(new Error("Google Maps browser key missing"));
       return;
