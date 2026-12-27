@@ -27,7 +27,7 @@ function countryName(code: string | null): string | null {
 
 // Public: records an anonymous visit. Location comes from the hosting edge (country/region only).
 export const reportDeviceVisit = createServerFn({ method: "POST" })
-  .inputValidator((d) => Input.parse(d))
+  .validator((d) => Input.parse(d))
   .handler(async ({ data }) => {
     try {
       const req = getRequest() as Request & { cf?: Record<string, unknown> };
