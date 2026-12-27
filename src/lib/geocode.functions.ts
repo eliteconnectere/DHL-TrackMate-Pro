@@ -8,31 +8,8 @@ export interface GeocodeHit {
 
 export interface GeocodeResponse {
   results: GeocodeHit[];
-  provider: "google" | "nominatim" | "none";
+  provider: "nominatim" | "none";
   error?: string;
-}
-
-async function googleGeocode(query: string, key: string): Promise<GeocodeHit[]> {
-  const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(query)}&key=${key}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Geocoding service error (${res.status})`);
-  const json = (await res.json()) as {
-    status: string;
-    error_message?: string;
-    results?: Array<{ formatted_address: string; geometry: { location: { lat: number; lng: number } } }>;
-  };
-  if (json.status === "ZERO_RESULTS") return [];
-  if (json.status !== "OK") {
-    throw new Error(json.error_message || `Geocoding failed (${json.status})`);
-  }
-  return (json.results ?? [])
-    .slice(0, 5)
-    .map((r) => ({
-      display_name: r.formatted_address,
-      lat: r.geometry.location.lat,
-      lng: r.geometry.location.lng,
-    }))
-    .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lng));
 }
 
 async function nominatimGeocode(query: string): Promise<GeocodeHit[]> {
@@ -48,8 +25,8 @@ async function nominatimGeocode(query: string): Promise<GeocodeHit[]> {
 }
 
 /**
- * Server-side address lookup. Runs from the server for every user, so results no
- * longer depend on the phone, carrier IP, or browser CORS behaviour.
+ * Server-side address lookup using OpenStreetMap (Nominatim) — free, no API key.
+ * Runs from the server so results don't depend on the phone or carrier network.
  */
 export const geocodeAddress = createServerFn({ method: "POST" })
   .inputValidator((data: { query: string }) => ({ query: String(data?.query ?? "") }))
@@ -57,27 +34,13 @@ export const geocodeAddress = createServerFn({ method: "POST" })
     const query = data.query.trim();
     if (!query) return { results: [], provider: "none" };
 
-    const key = process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY;
-    let lastError: string | undefined;
-
-    if (key) {
-      try {
-        const results = await googleGeocode(query, key);
-        console.log(`[geocode] google "${query}" -> ${results.length} result(s)`);
-        if (results.length > 0) return { results, provider: "google" };
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : "Geocoding failed";
-        console.error(`[geocode] google failed for "${query}": ${lastError}`);
-      }
-    }
-
     try {
       const results = await nominatimGeocode(query);
       console.log(`[geocode] nominatim "${query}" -> ${results.length} result(s)`);
-      return { results, provider: results.length ? "nominatim" : "none", error: lastError };
+      return { results, provider: results.length ? "nominatim" : "none" };
     } catch (err) {
       const message = err instanceof Error ? err.message : "Location search failed";
       console.error(`[geocode] nominatim failed for "${query}": ${message}`);
-      return { results: [], provider: "none", error: lastError ?? message };
+      return { results: [], provider: "none", error: message };
     }
   });

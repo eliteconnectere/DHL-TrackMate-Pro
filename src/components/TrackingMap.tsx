@@ -45,70 +45,64 @@ interface Pt {
 }
 
 // ---------------------------------------------------------------------------
-// Google Maps JS API loader (single shared script tag)
+// Leaflet loader (OpenStreetMap tiles — free, no API key). Imported lazily so
+// it never runs during server rendering.
 // ---------------------------------------------------------------------------
-let mapsPromise: Promise<any> | null = null;
+let leafletPromise: Promise<typeof import("leaflet")> | null = null;
 
-function loadGoogleMaps(): Promise<any> {
+function loadLeaflet() {
   if (typeof window === "undefined") return Promise.reject(new Error("no window"));
-  const w = window as any;
-  if (w.google?.maps?.OverlayView) return Promise.resolve(w.google.maps);
-  if (mapsPromise) return mapsPromise;
-
-  mapsPromise = new Promise((resolve, reject) => {
-    // Your own Google Maps browser key (set VITE_GOOGLE_MAPS_API_KEY in your host).
-    const key = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
-    const channel = import.meta.env.VITE_GOOGLE_MAPS_CHANNEL as string | undefined;
-    if (!key) {
-      reject(new Error("Google Maps browser key missing"));
-      return;
-    }
-    w.__dhlMapsReady = () => resolve(w.google.maps);
-    const script = document.createElement("script");
-    script.src =
-      `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}` +
-      `&libraries=geometry&loading=async&callback=__dhlMapsReady` +
-      (channel ? `&channel=${encodeURIComponent(channel)}` : "");
-    script.async = true;
-    script.onerror = () => reject(new Error("Failed to load Google Maps"));
-    document.head.appendChild(script);
-  });
-  return mapsPromise;
+  if (!leafletPromise) {
+    leafletPromise = import("leaflet").then((m) => ((m as any).default ?? m) as typeof import("leaflet"));
+  }
+  return leafletPromise;
 }
 
-// HTML overlay anchored to real geographic coordinates — repositions itself on
-// every zoom / pan / resize because Maps calls draw() with a fresh projection.
-function makeOverlayClass(maps: any) {
-  return class HtmlOverlay extends maps.OverlayView {
-    el: HTMLElement;
-    pos: any;
-    constructor(el: HTMLElement, pos: any) {
-      super();
-      this.el = el;
-      this.pos = pos;
+// Great-circle arc between two points, with longitudes unwrapped so the line
+// never jumps across the map at the antimeridian.
+function greatCircle(a: Pt, b: Pt, steps = 128): Pt[] {
+  const toRad = Math.PI / 180;
+  const toDeg = 180 / Math.PI;
+  const lat1 = a.lat * toRad, lng1 = a.lng * toRad;
+  const lat2 = b.lat * toRad, lng2 = b.lng * toRad;
+  const d =
+    2 *
+    Math.asin(
+      Math.sqrt(
+        Math.sin((lat2 - lat1) / 2) ** 2 +
+          Math.cos(lat1) * Math.cos(lat2) * Math.sin((lng2 - lng1) / 2) ** 2,
+      ),
+    );
+  if (!Number.isFinite(d) || d < 1e-9) return [a, b];
+  const out: Pt[] = [];
+  let prevLng: number | null = null;
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps;
+    const A = Math.sin((1 - f) * d) / Math.sin(d);
+    const B = Math.sin(f * d) / Math.sin(d);
+    const x = A * Math.cos(lat1) * Math.cos(lng1) + B * Math.cos(lat2) * Math.cos(lng2);
+    const y = A * Math.cos(lat1) * Math.sin(lng1) + B * Math.cos(lat2) * Math.sin(lng2);
+    const z = A * Math.sin(lat1) + B * Math.sin(lat2);
+    const lat = Math.atan2(z, Math.sqrt(x * x + y * y)) * toDeg;
+    let lng = Math.atan2(y, x) * toDeg;
+    if (prevLng !== null) {
+      while (lng - prevLng > 180) lng -= 360;
+      while (lng - prevLng < -180) lng += 360;
     }
-    onAdd() {
-      this.el.style.position = "absolute";
-      // Panes are unavailable if the Maps API failed to authorize/initialize.
-      this.getPanes()?.floatPane?.appendChild(this.el);
-    }
-    onRemove() {
-      if (this.el.parentNode) this.el.parentNode.removeChild(this.el);
-    }
+    prevLng = lng;
+    out.push({ lat, lng });
+  }
+  return out;
+}
 
-    setPosition(pos: any) {
-      this.pos = pos;
-      this.draw();
-    }
-    draw() {
-      const projection = this.getProjection();
-      if (!projection || !this.pos) return;
-      const p = projection.fromLatLngToDivPixel(this.pos);
-      if (!p) return;
-      this.el.style.left = `${p.x}px`;
-      this.el.style.top = `${p.y}px`;
-    }
-  };
+// A zero-size marker whose content is the given DOM host (React portals into it).
+function hostMarker(L: typeof import("leaflet"), host: HTMLElement, pos: Pt, zIndexOffset = 0) {
+  return L.marker([pos.lat, pos.lng], {
+    icon: L.divIcon({ html: host, className: "dhl-map-host", iconSize: [0, 0], iconAnchor: [0, 0] }),
+    interactive: false,
+    keyboard: false,
+    zIndexOffset,
+  });
 }
 
 function preset(s: Smoothness) {
@@ -159,6 +153,11 @@ const LIVE_MARKER_STYLES = `
   0%,100% { opacity: 0.55; }
   50%     { opacity: 0.9; }
 }
+@keyframes dhl-flow {
+  to { stroke-dashoffset: -44; }
+}
+.dhl-flow-line { animation: dhl-flow 1.1s linear infinite; }
+.dhl-map-host { background: none; border: none; }
 @keyframes dhl-bounce {
   0%, 70%, 100% { transform: translateY(0); }
   80%           { transform: translateY(-6px); }
@@ -195,7 +194,7 @@ export default function TrackingMap({
   // --- load the JS API -------------------------------------------------
   useEffect(() => {
     let alive = true;
-    loadGoogleMaps()
+    loadLeaflet()
       .then((m) => alive && setMaps(m))
       .catch((e) => alive && setLoadError(e?.message ?? "Map failed to load"));
     return () => {
@@ -224,23 +223,12 @@ export default function TrackingMap({
     };
   }, [isRoute, fromLat, fromLng, toLat, toLng]);
 
-  // Geodesic arc fallback for flight routes (smooth curve, real coordinates).
+  // Great-circle arc for flight routes (smooth curve, real coordinates).
   const resolvedPoints = useMemo<Pt[]>(() => {
-    if (!isRoute || !maps) return [];
-    if (path?.mode === "road" && path.points.length > 1) return path.points;
-    if (!path) return [];
-    const spherical = maps.geometry?.spherical;
-    const a = new maps.LatLng(fromLat, fromLng);
-    const b = new maps.LatLng(toLat, toLng);
-    if (!spherical?.interpolate) return [{ lat: fromLat, lng: fromLng }, { lat: toLat, lng: toLng }];
-    const steps = 128;
-    const out: Pt[] = [];
-    for (let i = 0; i <= steps; i++) {
-      const p = spherical.interpolate(a, b, i / steps);
-      out.push({ lat: p.lat(), lng: p.lng() });
-    }
-    return out;
-  }, [isRoute, maps, path, fromLat, fromLng, toLat, toLng]);
+    if (!isRoute || !path) return [];
+    if (path.mode === "road" && path.points.length > 1) return path.points;
+    return greatCircle({ lat: fromLat, lng: fromLng }, { lat: toLat, lng: toLng });
+  }, [isRoute, path, fromLat, fromLng, toLat, toLng]);
 
   const isFlight = !!path && path.mode === "flight";
 
@@ -255,7 +243,7 @@ export default function TrackingMap({
   const historyLinesRef = useRef<any[]>([]);
   const originOverlayRef = useRef<any>(null);
 
-  // Overlay hosts are plain DOM nodes created outside React. Google Maps moves
+  // Overlay hosts are plain DOM nodes created outside React. Leaflet moves
   // them into (and out of) its own panes; React must never own their placement
   // or the next commit throws "insertBefore ... not a child of this node".
   // Marker markup is portalled INTO these hosts, so React still manages content.
@@ -293,145 +281,104 @@ export default function TrackingMap({
 
 
   useEffect(() => {
-    if (!maps || !mapDivRef.current || mapRef.current) return;
-    mapRef.current = new maps.Map(mapDivRef.current, {
-      center: { lat: isRoute ? (fromLat + toLat) / 2 : (lat ?? 0), lng: isRoute ? (fromLng + toLng) / 2 : (lng ?? 0) },
+    const L = maps as typeof import("leaflet") | null;
+    if (!L || !mapDivRef.current || mapRef.current) return;
+    const map = L.map(mapDivRef.current, {
+      center: [isRoute ? (fromLat + toLat) / 2 : (lat ?? 0), isRoute ? (fromLng + toLng) / 2 : (lng ?? 0)],
       zoom: 5,
-      mapTypeControl: false,
-      streetViewControl: false,
-      fullscreenControl: false,
-      gestureHandling: "greedy",
-      clickableIcons: false,
+      zoomControl: false,
+      attributionControl: false,
+      worldCopyJump: true,
     });
-  }, [maps, isRoute, fromLat, fromLng, toLat, toLng, lat, lng]);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      subdomains: "abc",
+      attribution: "&copy; OpenStreetMap contributors",
+    }).addTo(map);
+    L.control.zoom({ position: "topright" }).addTo(map);
+    L.control.attribution({ position: "bottomleft", prefix: false }).addTo(map);
+    mapRef.current = map;
+    // Layout may settle after mount (cards, tabs) — re-measure once.
+    const t = window.setTimeout(() => map.invalidateSize(), 250);
+    return () => {
+      window.clearTimeout(t);
+      map.remove();
+      mapRef.current = null;
+      staticMarkerRef.current = null;
+    };
+  }, [maps]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Static (no-route) mode: single marker at the given coordinates.
   useEffect(() => {
-    if (!maps || !mapRef.current || isRoute) return;
+    const L = maps as typeof import("leaflet") | null;
+    if (!L || !mapRef.current || isRoute) return;
     const map = mapRef.current;
     if (typeof lat !== "number" || typeof lng !== "number") return;
-    const pos = { lat, lng };
     if (!staticMarkerRef.current) {
-      staticMarkerRef.current = new maps.Marker({ map, position: pos, title: label ?? "" });
+      staticMarkerRef.current = L.circleMarker([lat, lng], {
+        radius: 9,
+        color: "#000",
+        weight: 1.5,
+        fillColor: "#D40511",
+        fillOpacity: 1,
+      }).addTo(map);
+      if (label) staticMarkerRef.current.bindTooltip(label);
     } else {
-      staticMarkerRef.current.setPosition(pos);
+      staticMarkerRef.current.setLatLng([lat, lng]);
     }
-    map.setCenter(pos);
-    map.setZoom(8);
+    map.setView([lat, lng], 8);
   }, [maps, isRoute, lat, lng, label]);
 
-  // Route mode: polylines + overlays, all anchored to real coordinates.
+  // Route mode: polylines + markers, all anchored to real coordinates.
   useEffect(() => {
-    if (!maps || !mapRef.current || !isRoute || resolvedPoints.length < 2) return;
+    const L = maps as typeof import("leaflet") | null;
+    if (!L || !mapRef.current || !isRoute || resolvedPoints.length < 2) return;
     const map = mapRef.current;
-    const Overlay = makeOverlayClass(maps);
+    const latlngs = resolvedPoints.map((p) => [p.lat, p.lng] as [number, number]);
 
-    const stroke = isFlight
-      ? {
-          strokeOpacity: 0,
-          icons: [
-            {
-              icon: { path: "M 0,-1 0,1", strokeOpacity: 1, strokeWeight: 4, scale: 1, strokeColor: "#FFCC00" },
-              offset: "0",
-              repeat: "14px",
-            },
-          ],
-        }
-      : { strokeOpacity: 0.95, strokeColor: "#FFCC00", strokeWeight: 5 };
-
-    remainingLineRef.current = new maps.Polyline({
-      map,
-      path: resolvedPoints,
-      geodesic: true,
-      strokeColor: "#FFCC00",
-      strokeWeight: 5,
-      zIndex: 2,
-      ...stroke,
-    });
-    traveledLineRef.current = new maps.Polyline({
-      map,
-      path: [resolvedPoints[0]],
-      geodesic: true,
-      strokeColor: "#FFCC00",
-      strokeOpacity: 1,
-      strokeWeight: 6,
-      zIndex: 3,
-    });
+    remainingLineRef.current = L.polyline(latlngs, {
+      color: "#FFCC00",
+      weight: isFlight ? 4 : 5,
+      opacity: 0.95,
+      dashArray: isFlight ? "2 12" : undefined,
+      lineCap: "round",
+      interactive: false,
+    }).addTo(map);
+    traveledLineRef.current = L.polyline([latlngs[0]], {
+      color: "#FFCC00",
+      weight: 6,
+      opacity: 1,
+      interactive: false,
+    }).addTo(map);
     // Continuous "flow" pulses travelling along the remaining route.
-    flowLineRef.current = new maps.Polyline({
-      map,
-      path: resolvedPoints,
-      geodesic: true,
-      strokeOpacity: 0,
-      zIndex: 4,
-      icons: [
-        {
-          icon: {
-            path: "M 0,-1 0,1",
-            strokeColor: "#FFF6C2",
-            strokeOpacity: 0.9,
-            strokeWeight: 4,
-            scale: 1,
-          },
-          offset: "0%",
-          repeat: "22px",
-        },
-        // A single glider that runs the whole remaining route: an aircraft
-        // arrow for flights, a bright pulse dot for road journeys.
-        isFlight
-          ? {
-              icon: {
-                path: maps.SymbolPath.FORWARD_CLOSED_ARROW,
-                scale: 4,
-                fillColor: "#FFFFFF",
-                fillOpacity: 1,
-                strokeColor: "#B30000",
-                strokeWeight: 1.5,
-              },
-              offset: "0%",
-            }
-          : {
-              icon: {
-                path: maps.SymbolPath.CIRCLE,
-                scale: 4,
-                fillColor: "#FFFFFF",
-                fillOpacity: 0.95,
-                strokeColor: "#FFCC00",
-                strokeWeight: 2,
-              },
-              offset: "0%",
-            },
-      ],
-    });
-
-
+    flowLineRef.current = L.polyline(latlngs, {
+      color: "#FFF6C2",
+      weight: 4,
+      opacity: 0.9,
+      dashArray: "2 20",
+      lineCap: "round",
+      className: "dhl-flow-line",
+      interactive: false,
+    }).addTo(map);
 
     if (hosts) {
-      destOverlayRef.current = new Overlay(hosts.dest, new maps.LatLng(toLat, toLng));
-      destOverlayRef.current.setMap(map);
-
-      liveOverlayRef.current = new Overlay(
-        hosts.live,
-        new maps.LatLng(resolvedPoints[0].lat, resolvedPoints[0].lng),
-      );
-      liveOverlayRef.current.setMap(map);
+      destOverlayRef.current = hostMarker(L, hosts.dest, { lat: toLat, lng: toLng }, 100).addTo(map);
+      liveOverlayRef.current = hostMarker(L, hosts.live, resolvedPoints[0], 1000).addTo(map);
     }
 
-
-    const bounds = new maps.LatLngBounds();
-    resolvedPoints.forEach((p) => bounds.extend(p));
+    const bounds = L.latLngBounds(latlngs);
     legs.forEach((l) => {
-      bounds.extend({ lat: l.from_lat, lng: l.from_lng });
-      bounds.extend({ lat: l.to_lat, lng: l.to_lng });
+      bounds.extend([l.from_lat, l.from_lng]);
+      bounds.extend([l.to_lat, l.to_lng]);
     });
-    map.fitBounds(bounds, 56);
+    map.fitBounds(bounds, { padding: [56, 56] });
 
     return () => {
-      remainingLineRef.current?.setMap(null);
-      traveledLineRef.current?.setMap(null);
-      flowLineRef.current?.setMap(null);
-      destOverlayRef.current?.setMap(null);
-      liveOverlayRef.current?.setMap(null);
+      remainingLineRef.current?.remove();
+      traveledLineRef.current?.remove();
+      flowLineRef.current?.remove();
+      destOverlayRef.current?.remove();
+      liveOverlayRef.current?.remove();
       remainingLineRef.current = null;
       traveledLineRef.current = null;
       flowLineRef.current = null;
@@ -442,51 +389,27 @@ export default function TrackingMap({
 
   // Completed history legs: static grey trail + the original starting pin.
   useEffect(() => {
-    if (!maps || !mapRef.current) return;
+    const L = maps as typeof import("leaflet") | null;
+    if (!L || !mapRef.current) return;
     const map = mapRef.current;
-    const Overlay = makeOverlayClass(maps);
 
-    historyLinesRef.current = legs.map(
-      (l) =>
-        new maps.Polyline({
-          map,
-          path: [
-            { lat: l.from_lat, lng: l.from_lng },
-            { lat: l.to_lat, lng: l.to_lng },
-          ],
-          geodesic: true,
-          strokeColor: "#9ca3af",
-          strokeOpacity: 0,
-          zIndex: 1,
-          icons: [
-            {
-              icon: {
-                path: "M 0,-1 0,1",
-                strokeColor: "#9ca3af",
-                strokeOpacity: 0.9,
-                strokeWeight: 4,
-                scale: 1,
-              },
-              offset: "0",
-              repeat: "12px",
-            },
-          ],
-        }),
+    historyLinesRef.current = legs.map((l) =>
+      L.polyline(
+        greatCircle({ lat: l.from_lat, lng: l.from_lng }, { lat: l.to_lat, lng: l.to_lng }, 48).map(
+          (p) => [p.lat, p.lng] as [number, number],
+        ),
+        { color: "#9ca3af", weight: 4, opacity: 0.9, dashArray: "2 10", interactive: false },
+      ).addTo(map),
     );
 
     if (origin && hosts) {
-      originOverlayRef.current = new Overlay(
-        hosts.origin,
-
-        new maps.LatLng(origin.lat, origin.lng),
-      );
-      originOverlayRef.current.setMap(map);
+      originOverlayRef.current = hostMarker(L, hosts.origin, origin, 50).addTo(map);
     }
 
     return () => {
-      historyLinesRef.current.forEach((p) => p.setMap(null));
+      historyLinesRef.current.forEach((p) => p.remove());
       historyLinesRef.current = [];
-      originOverlayRef.current?.setMap(null);
+      originOverlayRef.current?.remove();
       originOverlayRef.current = null;
     };
   }, [maps, legs, origin, hosts]);
@@ -609,35 +532,24 @@ export default function TrackingMap({
       const curLat = a.lat + (b.lat - a.lat) * f;
       const curLng = a.lng + (b.lng - a.lng) * f;
 
-      if (liveOverlayRef.current && maps) {
-        liveOverlayRef.current.setPosition(new maps.LatLng(curLat, curLng));
-      }
+      liveOverlayRef.current?.setLatLng([curLat, curLng]);
 
       // Polylines are geographic — refresh a few times per second only.
       if (t - lastLineUpdate > 120) {
         lastLineUpdate = t;
         const head = pts.slice(0, i);
         head.push({ lat: curLat, lng: curLng });
-        // Guarded: if the Maps API instance is unavailable (key/referrer error,
-        // map torn down mid-frame) its internals can throw — that must never
+        // Guarded: the map can be torn down mid-frame — that must never
         // bubble out of the animation frame.
         try {
-          traveledLineRef.current?.setPath(head);
+          traveledLineRef.current?.setLatLngs(head.map((p) => [p.lat, p.lng]));
           const tail: Pt[] = [{ lat: curLat, lng: curLng }, ...pts.slice(i)];
-          remainingLineRef.current?.setPath(tail);
+          remainingLineRef.current?.setLatLngs(tail.map((p) => [p.lat, p.lng]));
 
           const flow = flowLineRef.current;
           if (flow) {
             const active = !r.completed && !r.paused && !!r.startedAt;
-            flow.setPath(active ? tail : []);
-            if (active) {
-              const icons = flow.get("icons");
-              if (icons?.[0]) {
-                icons[0].offset = `${((t / 900) * 100) % 100}%`;
-                if (icons[1]) icons[1].offset = `${((t / 6000) * 100) % 100}%`;
-                flow.set("icons", icons);
-              }
-            }
+            flow.setLatLngs(active ? tail.map((p) => [p.lat, p.lng]) : []);
           }
         } catch {
           /* map not ready — skip this frame */
@@ -689,34 +601,7 @@ export default function TrackingMap({
     <div style={{ borderRadius: 12, overflow: "hidden", position: "relative", height }}>
       <style>{LIVE_MARKER_STYLES}</style>
 
-      <div ref={mapDivRef} style={{ width: "100%", height, background: "#e5e3df" }} />
-
-      {isRoute && path && (
-        <div
-          style={{
-            position: "absolute",
-            top: 10,
-            left: 10,
-            zIndex: 5,
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "5px 10px",
-            borderRadius: 999,
-            fontSize: 11,
-            fontWeight: 800,
-            letterSpacing: "0.04em",
-            background: "rgba(0,0,0,0.72)",
-            color: "#FFCC00",
-            border: "1px solid rgba(255,204,0,0.4)",
-            backdropFilter: "blur(4px)",
-            pointerEvents: "none",
-          }}
-        >
-          {isFlight ? "✈️ FLIGHT ROUTE" : "🚚 ROAD ROUTE"}
-        </div>
-      )}
-
+      <div ref={mapDivRef} style={{ width: "100%", height, background: "#e5e3df", isolation: "isolate", zIndex: 0 }} />
 
       {loadError && (
         <div
@@ -922,7 +807,7 @@ export default function TrackingMap({
             position: "absolute",
             left: 12,
             top: 12,
-            maxWidth: "calc(100% - 24px)",
+            maxWidth: "calc(100% - 68px)",
             padding: "7px 10px",
             fontSize: 12,
             fontWeight: 700,
@@ -996,7 +881,7 @@ export default function TrackingMap({
           ref={diagRef}
           style={{
             position: "absolute",
-            right: 12,
+            right: 56,
             top: 12,
             padding: "6px 8px",
             fontSize: 10,

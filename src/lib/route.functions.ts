@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { decodePolyline, haversineMeters, simplifyPoints, type LatLngPoint } from "./route.server";
+import { haversineMeters, simplifyPoints, type LatLngPoint } from "./route.server";
 
 export type RouteMode = "road" | "flight";
 
@@ -37,69 +37,52 @@ export const getShipmentRoute = createServerFn({ method: "POST" })
     };
   })
   .handler(async ({ data }): Promise<ShipmentRoutePath> => {
-    const mapsKey = process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY;
-    if (!mapsKey) {
-      return { mode: "flight", points: [], reason: "maps-credentials-missing" };
-    }
+    // Free road routing from OpenStreetMap data (OSRM) — no API key or billing needed.
+    const url =
+      `https://router.project-osrm.org/route/v1/driving/` +
+      `${data.fromLng},${data.fromLat};${data.toLng},${data.toLat}` +
+      `?overview=full&geometries=geojson&steps=true`;
 
     try {
-      const res = await fetch(
-        "https://routes.googleapis.com/directions/v2:computeRoutes",
-        {
-          method: "POST",
-          headers: {
-            "X-Goog-Api-Key": mapsKey,
-            "Content-Type": "application/json",
-            "X-Goog-FieldMask":
-              "routes.polyline.encodedPolyline,routes.distanceMeters,routes.travelAdvisory",
-          },
-          body: JSON.stringify({
-            origin: { location: { latLng: { latitude: data.fromLat, longitude: data.fromLng } } },
-            destination: { location: { latLng: { latitude: data.toLat, longitude: data.toLng } } },
-            travelMode: "DRIVE",
-            polylineQuality: "HIGH_QUALITY",
-            routeModifiers: { avoidFerries: true },
-          }),
-        },
-      );
-
+      const res = await fetch(url, {
+        headers: { Accept: "application/json", "User-Agent": "dhl-trackmate/1.0 (shipment tracking)" },
+      });
       if (!res.ok) {
-        const body = await res.text();
-        console.error(`Routes API failed [${res.status}]: ${body}`);
-        // No drivable connection (e.g. across an ocean) also lands here.
-        return { mode: "flight", points: [], reason: `routes-${res.status}` };
+        console.error(`OSRM route failed [${res.status}]: ${await res.text()}`);
+        return { mode: "flight", points: [], reason: `osrm-${res.status}` };
       }
 
       const json = (await res.json()) as {
+        code?: string;
         routes?: Array<{
-          polyline?: { encodedPolyline?: string };
-          distanceMeters?: number;
-          travelAdvisory?: { routeRestrictionsPartiallyIgnored?: boolean };
+          distance?: number;
+          geometry?: { coordinates?: [number, number][] };
+          legs?: Array<{ steps?: Array<{ mode?: string }> }>;
         }>;
       };
-      const route = json.routes?.[0];
-      const encoded = route?.polyline?.encodedPolyline;
-      if (!encoded) return { mode: "flight", points: [], reason: "no-road-route" };
-
-      // A "drivable" result that only works by ignoring the no-ferry
-      // restriction means the two points aren't connected by land.
-      if (route?.travelAdvisory?.routeRestrictionsPartiallyIgnored) {
-        return { mode: "flight", points: [], reason: "ferry-required" };
+      const route = json.code === "Ok" ? json.routes?.[0] : undefined;
+      const coords = route?.geometry?.coordinates;
+      // No drivable connection (e.g. across an ocean).
+      if (!route || !coords || coords.length < 2) {
+        return { mode: "flight", points: [], reason: "no-road-route" };
       }
+
+      // A route that needs a ferry means the points aren't connected by land.
+      const usesFerry = route.legs?.some((leg) => leg.steps?.some((step) => step.mode === "ferry"));
+      if (usesFerry) return { mode: "flight", points: [], reason: "ferry-required" };
 
       // Absurd detour ratio => no sensible land connection, fly instead.
       const straight = haversineMeters(data.fromLat, data.fromLng, data.toLat, data.toLng);
-      const roadMeters = route?.distanceMeters ?? 0;
+      const roadMeters = route.distance ?? 0;
       if (straight > 1000 && roadMeters > straight * 4) {
         return { mode: "flight", points: [], reason: "detour-ratio" };
       }
 
-      const points = simplifyPoints(decodePolyline(encoded));
+      const points = simplifyPoints(coords.map(([lng, lat]) => ({ lat, lng })));
       if (points.length < 2) return { mode: "flight", points: [], reason: "empty-road-route" };
       return { mode: "road", points };
     } catch (error) {
-      console.error("Routes API request error", error);
-      return { mode: "flight", points: [], reason: "routes-error" };
+      console.error("OSRM route request error", error);
+      return { mode: "flight", points: [], reason: "route-error" };
     }
   });
-

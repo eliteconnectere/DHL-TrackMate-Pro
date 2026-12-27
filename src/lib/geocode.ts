@@ -7,10 +7,9 @@ export interface GeocodeResult {
 }
 
 /**
- * Address lookup for every user, resolved on the server (Google Geocoding with an
- * OpenStreetMap fallback). Previously this called OpenStreetMap directly from the
- * browser, which is rate-limited/blocked on many mobile networks — that made the
- * result depend on the device instead of the address.
+ * Address lookup for every user, resolved on the server via OpenStreetMap
+ * (Nominatim). Calling it from the server rather than the browser avoids mobile
+ * networks that rate-limit or block it.
  */
 export async function geocode(query: string): Promise<GeocodeResult[]> {
   const trimmed = query.trim();
